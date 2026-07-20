@@ -1,0 +1,15 @@
+# 本地工具/编辑器产物
+.zcode/
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# 依赖与构建(本项目为纯静态扩展,通常无需,留作预留)
+node_modules/
+dist/
+*.zip
+*.xpi

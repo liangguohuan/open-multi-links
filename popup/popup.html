@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="popup.css">
+  <title>Open Multi Links</title>
+</head>
+<body>
+  <header class="topbar">
+    <h1>Open Multi Links</h1>
+  </header>
+
+  <main>
+    <textarea id="input" rows="9" spellcheck="false"
+      placeholder="粘贴多行文本,每行一个网址&#10;例如:&#10;https://github.com&#10;www.mozilla.org&#10;example.com"></textarea>
+
+    <div class="options">
+      <label class="check">
+        <input type="checkbox" id="opt-focus" checked>
+        <span>聚焦首个标签页</span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="opt-dedup" checked>
+        <span>去除重复</span>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="btn-extract" type="button" class="btn btn-secondary">从选区提取</button>
+      <button id="btn-open" type="button" class="btn btn-primary">打开全部</button>
+    </div>
+
+    <div id="status" class="status" aria-live="polite">检测到 <b id="count">0</b> 个链接</div>
+
+    <details class="preview">
+      <summary>链接预览(<span id="preview-count">0</span>)</summary>
+      <ul id="preview-list" class="preview-list"></ul>
+    </details>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

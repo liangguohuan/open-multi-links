@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Open Multi Links",
+  "version": "1.0.0",
+  "description": "快速打开多个网页:粘贴多行文本或从页面选区提取链接,一键在新标签页打开。",
+  "developer": {
+    "name": "Open Multi Links"
+  },
+  "icons": {
+    "48": "icons/icon.svg",
+    "96": "icons/icon.svg"
+  },
+  "action": {
+    "default_title": "Open Multi Links",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon.svg",
+      "32": "icons/icon.svg",
+      "48": "icons/icon.svg",
+      "64": "icons/icon.svg"
+    }
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "permissions": [
+    "tabs",
+    "scripting",
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "open-multi-links@local.extension",
+      "strict_min_version": "109.0"
+    }
+  }
+}
