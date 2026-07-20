@@ -110,15 +110,39 @@ textarea#input:focus {
   gap: 8px;
 }
 
-.btn {
+.actions .btn {
   flex: 1;
-  padding: 8px 12px;
+}
+
+/* 次要按钮(选区/框选)收窄,主操作「打开全部」保持突出 */
+#btn-extract, #btn-box {
+  flex: 0 0 auto;
+}
+#btn-open {
+  flex: 1.2;
+}
+
+.btn {
+  padding: 8px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.tip {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius);
+  background: var(--secondary-bg);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .btn:disabled {

@@ -15,6 +15,8 @@ const browserPoly = (typeof browser !== "undefined") ? browser : chrome;
 const $input = document.getElementById("input");
 const $btnOpen = document.getElementById("btn-open");
 const $btnExtract = document.getElementById("btn-extract");
+const $btnBox = document.getElementById("btn-box");
+const $boxTip = document.getElementById("box-tip");
 const $optFocus = document.getElementById("opt-focus");
 const $optDedup = document.getElementById("opt-dedup");
 const $count = document.getElementById("count");
@@ -244,6 +246,82 @@ async function extractFromSelection() {
   }
 }
 
+// ---------- 框选提取 ----------
+// 注意:框选需要在页面上操作,popup 会关闭。流程:
+//  1) 点「框选提取」→ 发消息给 background 注入覆盖层 → popup 关闭,提示用户去页面框选
+//  2) 用户拖拽框选 → 覆盖层把结果写到 window → background 轮询后写入 storage
+//  3) 用户重新点开 popup → init 时 checkPendingBoxResult() 读 storage,填入 textarea
+async function pickFromBoxSelect() {
+  $btnBox.disabled = true;
+  setStatus("准备框选…", "");
+  try {
+    const [tab] = await browserPoly.tabs.query({ active: true, currentWindow: true });
+    if (!tab || tab.id == null) {
+      setStatus("未找到活动标签页", "error");
+      return;
+    }
+    if (!/^https?:/i.test(tab.url || "")) {
+      setStatus("当前页面不支持框选(about / 内部页面)", "error");
+      return;
+    }
+    const res = await browserPoly.runtime.sendMessage({
+      type: "boxSelect",
+      payload: { tabId: tab.id, tabUrl: tab.url },
+    });
+    if (!res || !res.ok) {
+      setStatus("框选启动失败:" + (res && res.error ? res.error : "未知错误"), "error");
+      return;
+    }
+    // 留一个提示并关闭 popup,让用户回到页面框选
+    $boxTip.hidden = false;
+    setStatus("请在页面上拖拽框选,完成后重新打开面板", "");
+    setTimeout(() => window.close(), 600);
+  } catch (err) {
+    console.error(err);
+    setStatus("框选出错:" + (err && err.message ? err.message : err), "error");
+  } finally {
+    $btnBox.disabled = false;
+  }
+}
+
+/**
+ * popup 打开时检查是否有框选结果待处理。
+ *  - 若有 pending:显示"正在框选"提示(用户还没操作完就又打开了面板)
+ *  - 若有 result:把链接填入 textarea,清除 result
+ */
+async function checkPendingBoxResult() {
+  try {
+    const items = await browserPoly.storage.local.get([
+      "oml_box_select_pending", "oml_box_select_result",
+    ]);
+    if (items.oml_box_select_result) {
+      const links = items.oml_box_select_result.links || [];
+      await browserPoly.storage.local.remove("oml_box_select_result");
+      if (links && links.length) {
+        const existing = $input.value.trim();
+        const incoming = links.join("\n");
+        $input.value = existing ? existing + "\n" + incoming : incoming;
+        refresh();
+        setStatus(`已从框选提取 ${links.length} 个链接`, "success");
+      } else if (links && links.length === 0) {
+        setStatus("框选区域未命中链接", "error");
+      }
+      return;
+    }
+    if (items.oml_box_select_pending) {
+      // 上一次框选还没完成(可能被导航打断),清掉残留标记
+      const age = Date.now() - (items.oml_box_select_pending.ts || 0);
+      if (age > 90_000) {
+        await browserPoly.storage.local.remove("oml_box_select_pending");
+      } else {
+        $boxTip.hidden = false;
+      }
+    }
+  } catch (e) {
+    console.warn("checkPendingBoxResult failed:", e);
+  }
+}
+
 // ---------- 打开全部 ----------
 async function openAll() {
   // 以预览列表中实际勾选的为准;若列表为空则回退到全量解析
@@ -285,8 +363,10 @@ function init() {
   $input.addEventListener("input", refresh);
   $btnOpen.addEventListener("click", openAll);
   $btnExtract.addEventListener("click", extractFromSelection);
+  $btnBox.addEventListener("click", pickFromBoxSelect);
   bindPrefs();
   loadPrefs().then(refresh);
+  checkPendingBoxResult();
 }
 
 init();
