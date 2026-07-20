@@ -104,8 +104,14 @@ browserPoly.runtime.onMessage.addListener((message, _sender, sendResponse) => {
  * 在指定(或当前活动)标签页注入 box-select 覆盖层,等待用户拖拽框选,
  * 完成后把结果写入 storage.local 供 popup 读取。
  *
+ * 为避免"读到上次历史结果",采用 sessionId 握手:
+ *  - 本函数生成唯一 sessionId,先注入 window.__OML_BOX_CONFIG__,再注入覆盖层
+ *  - 覆盖层把结果连同同一个 sessionId 写回 window.__OML_BOX_RESULT__
+ *  - 轮询时只接受 sessionId 匹配的结果,写入 storage 时也带上 sessionId
+ *  - popup 打开时只认 sessionId 匹配且时间戳新鲜的结果
+ *
  * @param {{tabId?: number, tabUrl?: string}} payload
- * @returns {Promise<{ok:true, started:boolean} | {ok:false, error:string}>}
+ * @returns {Promise<{ok:true, started:boolean, sessionId:string} | {ok:false, error:string}>}
  */
 async function startBoxSelect(payload = {}) {
   let tabId = payload.tabId;
@@ -120,30 +126,41 @@ async function startBoxSelect(payload = {}) {
     return { ok: false, error: "当前页面不支持框选(about / 内部页面)" };
   }
 
-  // 注入覆盖层
+  // 生成本次会话唯一标识
+  const sessionId = "oml_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+
+  // 1) 先写入 config(供覆盖层读取 sessionId)
+  await browserPoly.scripting.executeScript({
+    target: { tabId },
+    func: (cfg) => { window.__OML_BOX_CONFIG__ = cfg; window.__OML_BOX_RESULT__ = undefined; },
+    args: [{ sessionId, ts: Date.now() }],
+  });
+
+  // 2) 注入覆盖层(若已存在会先拆除旧的再启动新的)
   await browserPoly.scripting.executeScript({
     target: { tabId },
     files: ["content/box-select.js"],
   });
 
-  // 写一个"待取"标记,popup 打开时会据此轮询读取结果
+  // 3) 写"待取"标记(带 sessionId),并清除任何旧的结果
   await browserPoly.storage.local.set({
-    oml_box_select_pending: { tabId, ts: Date.now() },
+    oml_box_select_pending: { tabId, sessionId, ts: Date.now() },
   });
+  await browserPoly.storage.local.remove("oml_box_select_result");
 
-  // 后台轮询:用户松开鼠标或按 Esc 后,页面会把结果写到 window.__OML_BOX_RESULT__,
-  // 我们再注入一次脚本把它读出来,写进 storage 并清除 pending。
-  pollBoxSelectResult(tabId).catch((err) => {
+  // 4) 后台轮询:用户松开/取消后,把"本次 sessionId"的结果写进 storage
+  pollBoxSelectResult(tabId, sessionId).catch((err) => {
     console.warn("pollBoxSelectResult failed:", err);
   });
 
-  return { ok: true, started: true };
+  return { ok: true, started: true, sessionId };
 }
 
 /**
  * 轮询读取框选结果。最长等待 60s,每 300ms 检查一次。
+ * 只接受 sessionId 匹配的结果。
  */
-async function pollBoxSelectResult(tabId) {
+async function pollBoxSelectResult(tabId, sessionId) {
   const MAX_WAIT_MS = 60_000;
   const INTERVAL_MS = 300;
   const start = Date.now();
@@ -152,18 +169,20 @@ async function pollBoxSelectResult(tabId) {
     try {
       const results = await browserPoly.scripting.executeScript({
         target: { tabId },
-        func: () => {
-          // 若覆盖层已拆除,说明用户已完成或取消
-          const state = window.__OML_BOX_SELECT__;
+        func: (expectedSid) => {
           const result = window.__OML_BOX_RESULT__;
-          if (result === undefined) return { done: false };
-          return { done: true, links: result }; // links: string[] | null
+          if (!result || result.sessionId !== expectedSid) {
+            return { done: false };
+          }
+          return { done: true, links: result.links }; // links: string[] | null
         },
+        args: [sessionId],
       });
       const data = results && results[0] && results[0].result;
       if (data && data.done) {
+        // 写入结果时带上 sessionId,popup 据此确认是本次结果
         await browserPoly.storage.local.set({
-          oml_box_select_result: { links: data.links || [], ts: Date.now() },
+          oml_box_select_result: { sessionId, links: data.links || [], ts: Date.now() },
         });
         await browserPoly.storage.local.remove("oml_box_select_pending");
         return;
@@ -177,7 +196,7 @@ async function pollBoxSelectResult(tabId) {
     await new Promise((r) => setTimeout(r, INTERVAL_MS));
   }
 
-  // 超时:再尝试拆除覆盖层并清除标记
+  // 超时:清除标记并尝试拆除覆盖层
   await browserPoly.storage.local.remove("oml_box_select_pending");
   try {
     await browserPoly.scripting.executeScript({

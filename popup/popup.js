@@ -248,9 +248,13 @@ async function extractFromSelection() {
 
 // ---------- 框选提取 ----------
 // 注意:框选需要在页面上操作,popup 会关闭。流程:
-//  1) 点「框选提取」→ 发消息给 background 注入覆盖层 → popup 关闭,提示用户去页面框选
-//  2) 用户拖拽框选 → 覆盖层把结果写到 window → background 轮询后写入 storage
+//  1) 点「框选提取」→ 发消息给 background 注入覆盖层(带 sessionId)→ popup 关闭
+//  2) 用户拖拽框选 → 覆盖层把"同 sessionId 的结果"写回 window → background 轮询写入 storage
 //  3) 用户重新点开 popup → init 时 checkPendingBoxResult() 读 storage,填入 textarea
+//
+// 为避免"读到上次历史结果",全程用 sessionId 握手:
+//  - 发起时把 sessionId 存入 storage(oml_box_last_session),供下次打开校验
+//  - 只接受 result.sessionId === 本次发起 sessionId 的结果,否则视为过期残留并清除
 async function pickFromBoxSelect() {
   $btnBox.disabled = true;
   setStatus("准备框选…", "");
@@ -272,6 +276,12 @@ async function pickFromBoxSelect() {
       setStatus("框选启动失败:" + (res && res.error ? res.error : "未知错误"), "error");
       return;
     }
+    // 记下本次发起的 sessionId,下次打开 popup 时据此校验结果归属
+    if (res.sessionId) {
+      await browserPoly.storage.local.set({
+        oml_box_last_session: { sessionId: res.sessionId, ts: Date.now() },
+      });
+    }
     // 留一个提示并关闭 popup,让用户回到页面框选
     $boxTip.hidden = false;
     setStatus("请在页面上拖拽框选,完成后重新打开面板", "");
@@ -284,38 +294,66 @@ async function pickFromBoxSelect() {
   }
 }
 
+const BOX_RESULT_MAX_AGE_MS = 5 * 60 * 1000; // 结果最多认 5 分钟内
+
 /**
- * popup 打开时检查是否有框选结果待处理。
- *  - 若有 pending:显示"正在框选"提示(用户还没操作完就又打开了面板)
- *  - 若有 result:把链接填入 textarea,清除 result
+ * popup 打开时检查框选状态。严格按 sessionId 校验,清除一切过期残留。
+ *  - result 存在且 sessionId 匹配 & 新鲜 → 填入,然后清除 result/last_session
+ *  - result 存在但 sessionId 不匹配或过期 → 视为历史残留,清除
+ *  - 仅有 pending(本次发起但还没框选完)→ 显示提示
  */
 async function checkPendingBoxResult() {
   try {
     const items = await browserPoly.storage.local.get([
-      "oml_box_select_pending", "oml_box_select_result",
+      "oml_box_select_pending", "oml_box_select_result", "oml_box_last_session",
     ]);
-    if (items.oml_box_select_result) {
-      const links = items.oml_box_select_result.links || [];
+    const now = Date.now();
+    const result = items.oml_box_select_result;
+    const lastSession = items.oml_box_last_session;
+    const pending = items.oml_box_select_pending;
+
+    // 1) 有结果:严格校验归属与新鲜度
+    if (result) {
+      const fresh = now - (result.ts || 0) < BOX_RESULT_MAX_AGE_MS;
+      const mine = lastSession && result.sessionId && lastSession.sessionId === result.sessionId;
+      // 无论是否采纳,结果是一次性的,读后即焚
       await browserPoly.storage.local.remove("oml_box_select_result");
-      if (links && links.length) {
-        const existing = $input.value.trim();
-        const incoming = links.join("\n");
-        $input.value = existing ? existing + "\n" + incoming : incoming;
-        refresh();
-        setStatus(`已从框选提取 ${links.length} 个链接`, "success");
-      } else if (links && links.length === 0) {
-        setStatus("框选区域未命中链接", "error");
+
+      if (mine && fresh) {
+        // 匹配且新鲜:采纳,并清掉 last_session(本次流程结束)
+        await browserPoly.storage.local.remove(["oml_box_last_session", "oml_box_select_pending"]);
+        const links = result.links || [];
+        if (links.length) {
+          const existing = $input.value.trim();
+          const incoming = links.join("\n");
+          $input.value = existing ? existing + "\n" + incoming : incoming;
+          refresh();
+          setStatus(`已从框选提取 ${links.length} 个链接`, "success");
+        } else {
+          setStatus("框选区域未命中链接(可能按了取消)", "error");
+        }
+        return;
+      }
+      // 不匹配或过期:这是历史残留,已清除,继续往下走看是否有 pending
+      console.warn("box result ignored (stale/session mismatch):", { result, lastSession });
+    }
+
+    // 2) 没有(有效)结果,看是否正在框选中
+    if (pending) {
+      const age = now - (pending.ts || 0);
+      if (age > 90_000) {
+        // 太老的 pending,清掉
+        await browserPoly.storage.local.remove(["oml_box_select_pending", "oml_box_last_session"]);
+      } else {
+        $boxTip.hidden = false;
+        setStatus("上次框选尚未完成,请在页面继续或按 Esc 后重试", "");
       }
       return;
     }
-    if (items.oml_box_select_pending) {
-      // 上一次框选还没完成(可能被导航打断),清掉残留标记
-      const age = Date.now() - (items.oml_box_select_pending.ts || 0);
-      if (age > 90_000) {
-        await browserPoly.storage.local.remove("oml_box_select_pending");
-      } else {
-        $boxTip.hidden = false;
-      }
+
+    // 3) 啥也没有:清掉可能残留的 last_session,保持干净
+    if (lastSession) {
+      await browserPoly.storage.local.remove("oml_box_last_session");
     }
   } catch (e) {
     console.warn("checkPendingBoxResult failed:", e);

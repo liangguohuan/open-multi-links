@@ -2,18 +2,25 @@
  * content/box-select.js
  *
  * 在页面顶层注入一个全屏覆盖层,允许用户用鼠标拖拽一个矩形,
- * 实时高亮"中心点落在矩形内"的 <a>,松开后返回这些链接。
+ * 实时高亮"与矩形相交"的 <a>,松开后返回这些链接。
  *
- * 触发方式:由 background 通过 scripting.executeScript 注入,注入时
- *            通过 window.__OML_BOX_SELECT__() 暴露的入口启动。
+ * 触发方式:由 background 通过 scripting.executeScript({ files }) 注入。
+ *   注入前 background 会先注入 window.__OML_BOX_CONFIG__ = { sessionId, ts }。
+ *   本脚本读取该 config,把结果连同 sessionId 一起写回 window.__OML_BOX_RESULT__,
+ *   以便 background 轮询时能区分"本次"与"历史"结果。
  *
- * 注:覆盖层、样式、事件全部挂在一个根节点下,结束时整体移除,不污染页面。
+ * 重复注入时,会先拆除上一次的覆盖层再启动新的(支持连续多次框选)。
  */
 (() => {
-  if (window.__OML_BOX_SELECT__ && window.__OML_BOX_SELECT__.active) {
-    // 已在运行,忽略重复触发
-    return;
+  // 若已有覆盖层在运行,先拆除,再启动新的(允许连续多次框选)
+  if (window.__OML_BOX_SELECT__ && typeof window.__OML_BOX_SELECT__.teardown === "function") {
+    try { window.__OML_BOX_SELECT__.teardown(); } catch (_) { /* 忽略 */ }
   }
+
+  // 读取本次会话标识(由 background 注入)
+  const sessionId =
+    (window.__OML_BOX_CONFIG__ && window.__OML_BOX_CONFIG__.sessionId) ||
+    ("oml_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8));
 
   // ------------- 工具 -------------
   const ABS_URL = (href, base) => {
@@ -35,14 +42,18 @@
       const href = a.getAttribute("href") || "";
       const abs = ABS_URL(href, document.baseURI);
       if (!isRealLink(abs)) continue;
-      // 跳过 display:none / 不可见元素
+      // getClientRects 返回该元素在每一行的矩形(跨行链接会有多个)
       const rects = a.getClientRects();
       if (!rects || rects.length === 0) continue;
-      // 用首个可见 rect 的中心点作为命中点
-      const r = rects[0];
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      list.push({ a, abs, cx, cy, rect: r });
+      // 把所有 rect 都收下,任一行与框选矩形相交即视为命中
+      const rectList = [];
+      for (const r of rects) {
+        // 过滤零尺寸/不可见的行
+        if (r.width <= 0 || r.height <= 0) continue;
+        rectList.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      }
+      if (rectList.length === 0) continue;
+      list.push({ a, abs, rects: rectList });
     }
     return list;
   }
@@ -97,9 +108,12 @@
   window.__OML_BOX_SELECT__ = { active: true, state, teardown };
 
   // ------------- 命中检测 -------------
-  function rectOverlap(ax, ay, x1, y1, x2, y2) {
-    // 判断点 (ax,ay) 是否落在矩形 [x1,y1]-[x2,y2] 内(含边界)
-    return ax >= x1 && ax <= x2 && ay >= y1 && ay <= y2;
+  /**
+   * 两个轴对齐矩形是否相交(含边界相切)。
+   * box:[bx1,by1]-[bx2,by2],r:[r.left,r.top]-[r.right,r.bottom]
+   */
+  function rectsIntersect(bx1, by1, bx2, by2, r) {
+    return r.right >= bx1 && r.left <= bx2 && r.bottom >= by1 && r.top <= by2;
   }
 
   function clearHighlights() {
@@ -107,21 +121,28 @@
     highlights.length = 0;
   }
 
+  /**
+   * 更新高亮:任一行的 rect 与框选矩形相交,则该链接命中。
+   * 为避免同一链接跨多行时画多个高亮框,每个命中的链接用其 getBoundingClientRect
+   * 的外包框画一个高亮。
+   */
   function updateHighlights(x1, y1, x2, y2) {
     clearHighlights();
     for (const item of state.anchors) {
-      if (rectOverlap(item.cx, item.cy, x1, y1, x2, y2)) {
-        const hl = document.createElement("div");
-        hl.style.cssText = [
-          "position:fixed",
-          `left:${item.rect.left}px`, `top:${item.rect.top}px`,
-          `width:${item.rect.width}px`, `height:${item.rect.height}px`,
-          "background:rgba(22,163,74,0.28)", "outline:2px solid #16a34a",
-          "border-radius:2px",
-        ].join(";") + ";";
-        highlightLayer.appendChild(hl);
-        highlights.push({ el: hl, anchor: item });
-      }
+      const hit = item.rects.some((r) => rectsIntersect(x1, y1, x2, y2, r));
+      if (!hit) continue;
+      // 用元素整体外包框画高亮,视觉更整齐
+      const br = item.a.getBoundingClientRect();
+      const hl = document.createElement("div");
+      hl.style.cssText = [
+        "position:fixed",
+        `left:${br.left}px`, `top:${br.top}px`,
+        `width:${br.width}px`, `height:${br.height}px`,
+        "background:rgba(22,163,74,0.28)", "outline:2px solid #16a34a",
+        "border-radius:2px",
+      ].join(";") + ";";
+      highlightLayer.appendChild(hl);
+      highlights.push({ el: hl, anchor: item });
     }
   }
 
@@ -186,15 +207,16 @@
   // ------------- 清理 -------------
   function teardown() {
     state.active = false;
-    window.__OML_BOX_SELECT__ = { active: false };
+    // 保留 teardown 引用以便重复注入时能再次清理;置 active:false 让轮询判定结束
+    window.__OML_BOX_SELECT__ = { active: false, teardown };
     document.removeEventListener("keydown", onKeyDown, true);
     if (root.parentNode) root.parentNode.removeChild(root);
   }
 
   function finish(links) {
-    // 把结果写到 window,供 background 二次注入读取;
-    // 也可通过自定义事件由 background 一次性读取(见 background 实现)。
-    window.__OML_BOX_RESULT__ = links;
+    // 把结果连同本次 sessionId 写回 window,供 background 轮询读取。
+    // sessionId 用于让 popup 确认"这正是我发起的那次框选"的结果。
+    window.__OML_BOX_RESULT__ = { sessionId, links, ts: Date.now() };
   }
 
   // 防止页面滚动影响框选
