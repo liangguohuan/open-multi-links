@@ -1,6 +1,6 @@
 # Open Multi Links
 
-一个 Firefox 浏览器扩展,用于**快速打开多个网页**。
+一个浏览器扩展(Firefox / Chrome / Edge 通用),用于**快速打开多个网页**。
 
 支持两种输入方式:
 
@@ -20,7 +20,7 @@
 - ✅ 可选「去除重复」(忽略末尾斜杠差异)
 - ✅ 实时预览列表,可手动勾选/取消要打开的链接
 - ✅ 偏好设置自动保存,重启后保留
-- ✅ 适配 Firefox 浅色 / 深色主题
+- ✅ 适配浏览器浅色 / 深色主题
 
 ---
 
@@ -94,9 +94,10 @@ open-multi-links/
 │   ├── popup.css      # 样式(浅/深色)
 │   └── popup.js       # 解析、提取、打开逻辑
 ├── content/
-│   └── extract.js     # 注入脚本:读取选区链接
+│   └── box-select.js  # 框选覆盖层:拖拽框选链接
 ├── icons/
-│   └── icon.svg       # 矢量图标
+│   ├── icon.svg       # 矢量图标源
+│   └── icon-*.png     # PNG 图标(16/32/48/128)
 └── README.md
 ```
 
@@ -104,5 +105,17 @@ open-multi-links/
 
 ## 兼容性
 
-- Firefox 109+(Manifest V3 原生支持)
-- 同时兼容基于 `browser.*` 与 `chrome.*` 命名空间(Popup/Background 已做适配)
+- **Firefox 109+**(Manifest V3,使用 `background.scripts` event page)
+- **Chrome / Edge / 其他 Chromium 浏览器**(使用 `background.service_worker`)
+- 同时兼容 `browser.*` 与 `chrome.*` 命名空间(已做 `browserPoly` 适配)
+- 框选功能采用「覆盖层主动 sendMessage 回传」架构,不依赖后台长轮询,
+  在 Chrome service worker(空闲会被回收)下同样可靠
+
+### 在 Chrome 中加载
+
+1. 打开 `chrome://extensions/`
+2. 右上角开启 **「开发者模式」**
+3. 点 **「加载已解压的扩展程序」**,选择本目录
+4. 工具栏出现图标即可使用
+
+> Chrome 永久安装需上传 [Chrome Web Store](https://chrome.google.com/webstore/devconsole) 审核。

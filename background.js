@@ -96,8 +96,39 @@ browserPoly.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "boxSelectResult") {
+    // 覆盖层主动回传框选结果(不再依赖 background 轮询)。
+    // 写入 storage 后由 popup 重开时读取。无需回应。
+    handleBoxSelectResult(message.payload || {});
+    sendResponse({ ok: true });
+    return false;
+  }
+
   return false;
 });
+
+/**
+ * 处理覆盖层主动回传的框选结果。
+ * 校验 sessionId 与待取标记匹配后,写入 storage 供 popup 读取。
+ */
+async function handleBoxSelectResult(payload) {
+  try {
+    const { sessionId, links, ts } = payload;
+    // 读取 pending,校验 sessionId 匹配(防止页面残留旧覆盖层误回传)
+    const items = await browserPoly.storage.local.get(["oml_box_select_pending"]);
+    const pending = items.oml_box_select_pending;
+    if (!pending || pending.sessionId !== sessionId) {
+      // 不是当前会话的结果,忽略(可能是旧覆盖层的迟到的回传)
+      return;
+    }
+    await browserPoly.storage.local.set({
+      oml_box_select_result: { sessionId, links: links || [], ts: ts || Date.now() },
+    });
+    await browserPoly.storage.local.remove("oml_box_select_pending");
+  } catch (err) {
+    console.warn("handleBoxSelectResult failed:", err);
+  }
+}
 
 // ---------- 框选提取 ----------
 /**
@@ -148,60 +179,11 @@ async function startBoxSelect(payload = {}) {
   });
   await browserPoly.storage.local.remove("oml_box_select_result");
 
-  // 4) 后台轮询:用户松开/取消后,把"本次 sessionId"的结果写进 storage
-  pollBoxSelectResult(tabId, sessionId).catch((err) => {
-    console.warn("pollBoxSelectResult failed:", err);
-  });
+  // 4) 不再轮询。覆盖层在用户松开鼠标/按 Esc 时会主动 sendMessage
+  //    回传结果(见 onMessage 的 boxSelectResult 分支)。
+  //    service worker 在空闲时会被回收,长轮询在 Chrome 上不可靠;
+  //    主动回传方式在 Firefox / Chrome 都稳定。
+  //    残留状态(pending/覆盖层)的兜底清理交由 popup 打开时检查。
 
   return { ok: true, started: true, sessionId };
-}
-
-/**
- * 轮询读取框选结果。最长等待 60s,每 300ms 检查一次。
- * 只接受 sessionId 匹配的结果。
- */
-async function pollBoxSelectResult(tabId, sessionId) {
-  const MAX_WAIT_MS = 60_000;
-  const INTERVAL_MS = 300;
-  const start = Date.now();
-
-  while (Date.now() - start < MAX_WAIT_MS) {
-    try {
-      const results = await browserPoly.scripting.executeScript({
-        target: { tabId },
-        func: (expectedSid) => {
-          const result = window.__OML_BOX_RESULT__;
-          if (!result || result.sessionId !== expectedSid) {
-            return { done: false };
-          }
-          return { done: true, links: result.links }; // links: string[] | null
-        },
-        args: [sessionId],
-      });
-      const data = results && results[0] && results[0].result;
-      if (data && data.done) {
-        // 写入结果时带上 sessionId,popup 据此确认是本次结果
-        await browserPoly.storage.local.set({
-          oml_box_select_result: { sessionId, links: data.links || [], ts: Date.now() },
-        });
-        await browserPoly.storage.local.remove("oml_box_select_pending");
-        return;
-      }
-    } catch (err) {
-      // 标签页关闭或导航离开会抛错,清除 pending
-      console.warn("poll error:", err);
-      await browserPoly.storage.local.remove("oml_box_select_pending");
-      return;
-    }
-    await new Promise((r) => setTimeout(r, INTERVAL_MS));
-  }
-
-  // 超时:清除标记并尝试拆除覆盖层
-  await browserPoly.storage.local.remove("oml_box_select_pending");
-  try {
-    await browserPoly.scripting.executeScript({
-      target: { tabId },
-      func: () => { if (window.__OML_BOX_SELECT__ && window.__OML_BOX_SELECT__.teardown) window.__OML_BOX_SELECT__.teardown(); },
-    });
-  } catch (_) { /* 忽略 */ }
 }

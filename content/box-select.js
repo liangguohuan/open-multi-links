@@ -207,16 +207,33 @@
   // ------------- 清理 -------------
   function teardown() {
     state.active = false;
-    // 保留 teardown 引用以便重复注入时能再次清理;置 active:false 让轮询判定结束
+    // 保留 teardown 引用以便重复注入时能再次清理
     window.__OML_BOX_SELECT__ = { active: false, teardown };
     document.removeEventListener("keydown", onKeyDown, true);
     if (root.parentNode) root.parentNode.removeChild(root);
   }
 
+  /**
+   * 把框选结果主动回传给 background。
+   *
+   * 不再依赖 background 轮询读取 window 变量(那种方式在 Chrome 的
+   * service worker 里不可靠——SW 会在 ~30s 后被回收,长轮询会丢失)。
+   * 改为覆盖层在用户操作完成时主动 sendMessage,background 收到后
+   * 立即写入 storage,Popup 重开时读取。Firefox / Chrome 都可靠。
+   */
   function finish(links) {
-    // 把结果连同本次 sessionId 写回 window,供 background 轮询读取。
-    // sessionId 用于让 popup 确认"这正是我发起的那次框选"的结果。
-    window.__OML_BOX_RESULT__ = { sessionId, links, ts: Date.now() };
+    const api = (typeof chrome !== "undefined") ? chrome : browser;
+    try {
+      api.runtime.sendMessage({
+        type: "boxSelectResult",
+        payload: { sessionId, links, ts: Date.now() },
+      }).catch(() => {
+        // popup 可能已关闭导致无监听者,属正常;background 仍会收到
+      });
+    } catch (_) {
+      // 连接异常时退化为写 window(尽力而为)
+      window.__OML_BOX_RESULT__ = { sessionId, links, ts: Date.now() };
+    }
   }
 
   // 防止页面滚动影响框选

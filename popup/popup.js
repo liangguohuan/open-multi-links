@@ -4,7 +4,7 @@
  * 职责:
  * 1. 解析 textarea 中的文本为 URL 列表(支持完整 URL 与裸域名)
  * 2. 实时渲染预览列表与计数
- * 3. 从当前页面选区提取链接(注入 content/extract.js)
+ * 3. 从当前页面选区提取链接(注入内联 func 到页面)
  * 4. 调用 background 批量打开标签页
  * 5. 持久化用户偏好(focus / dedup)
  */
@@ -167,7 +167,7 @@ async function extractFromSelection() {
       setStatus("未找到活动标签页", "error");
       return;
     }
-    // 受限页面(about:*, moz-extension:*)无法注入
+    // 受限页面(about:*, 浏览器内部页面)无法注入
     if (!/^https?:/i.test(tab.url || "")) {
       setStatus("当前页面不支持提取(about / 内部页面)", "error");
       return;
@@ -249,7 +249,7 @@ async function extractFromSelection() {
 // ---------- 框选提取 ----------
 // 注意:框选需要在页面上操作,popup 会关闭。流程:
 //  1) 点「框选提取」→ 发消息给 background 注入覆盖层(带 sessionId)→ popup 关闭
-//  2) 用户拖拽框选 → 覆盖层把"同 sessionId 的结果"写回 window → background 轮询写入 storage
+//  2) 用户拖拽框选 → 覆盖层主动 sendMessage 回传结果 → background 写入 storage
 //  3) 用户重新点开 popup → init 时 checkPendingBoxResult() 读 storage,填入 textarea
 //
 // 为避免"读到上次历史结果",全程用 sessionId 握手:
