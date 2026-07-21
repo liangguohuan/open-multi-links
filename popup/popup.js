@@ -27,6 +27,11 @@ const $previewList = document.getElementById("preview-list");
 // 偏好的存储键
 const PREF_KEYS = { focus: "open_multi_links_focus", dedup: "open_multi_links_dedup" };
 
+// 标记用户是否手动改过预览列表的勾选状态。
+// 只有手动改过,refresh 才会"保留勾选";否则每次都默认全选。
+// 这避免了"边输入边触发 refresh 导致只有首个链接被勾选"的 bug。
+let userToggled = false;
+
 // ---------- URL 解析 ----------
 /**
  * 从任意文本中提取 URL 列表。
@@ -105,7 +110,10 @@ function refresh() {
   $count.textContent = String(urls.length);
   $previewCount.textContent = String(urls.length);
 
-  // 渲染列表(保留之前的勾选状态)
+  // 勾选状态保留策略:
+  //  - 若用户从未手动改过勾选(userToggled=false):所有链接默认勾选
+  //  - 若用户改过勾选(userToggled=true):只保留之前勾过的 URL;
+  //    新出现的 URL 默认不勾(让用户显式决定),这是"保留用户选择"的语义
   const prevChecked = new Set(
     Array.from($previewList.querySelectorAll("input:checked")).map((el) => el.dataset.url)
   );
@@ -114,7 +122,7 @@ function refresh() {
     const li = document.createElement("li");
     const cb = document.createElement("input");
     cb.type = "checkbox";
-    cb.checked = !prevChecked.size ? true : prevChecked.has(url);
+    cb.checked = userToggled ? prevChecked.has(url) : true;
     cb.dataset.url = url;
     const span = document.createElement("span");
     span.className = "url";
@@ -236,6 +244,7 @@ async function extractFromSelection() {
     const existing = $input.value.trim();
     const incoming = links.join("\n");
     $input.value = existing ? existing + "\n" + incoming : incoming;
+    userToggled = false; // 程序填入新链接,重置为默认全选
     refresh();
     setStatus(`已从选区提取 ${links.length} 个链接`, "success");
   } catch (err) {
@@ -327,6 +336,7 @@ async function checkPendingBoxResult() {
           const existing = $input.value.trim();
           const incoming = links.join("\n");
           $input.value = existing ? existing + "\n" + incoming : incoming;
+          userToggled = false; // 程序填入新链接,重置为默认全选
           refresh();
           setStatus(`已从框选提取 ${links.length} 个链接`, "success");
         } else {
@@ -402,6 +412,10 @@ function init() {
   $btnOpen.addEventListener("click", openAll);
   $btnExtract.addEventListener("click", extractFromSelection);
   $btnBox.addEventListener("click", pickFromBoxSelect);
+  // 用户手动改勾选时打标记,之后 refresh 才会"保留勾选状态"
+  $previewList.addEventListener("change", (e) => {
+    if (e.target && e.target.type === "checkbox") userToggled = true;
+  });
   bindPrefs();
   loadPrefs().then(refresh);
   checkPendingBoxResult();
